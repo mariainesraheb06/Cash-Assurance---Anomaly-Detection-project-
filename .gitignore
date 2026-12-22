@@ -1,0 +1,9 @@
+data/
+*.xlsx
+*.xls
+*.csv
+*.db
+.venv/
+__pycache__/
+build/
+dist/

@@ -1,0 +1,7 @@
+pandas
+numpy
+openpyxl
+scikit-learn
+matplotlib
+PySide6
+pyinstaller
