@@ -6,7 +6,7 @@ Output: one row per policy, with typed amounts/dates and two derived
 
 Usage (from the project root):
     python src/clean_data.py
-    python src/clean_data.py data/BASE EASIC.xlsx data/CASH_clean_dataset.xlsx
+    python src/clean_data.py "data/BASE EASIC.xlsx" data/CASH_clean_dataset.xlsx
 """
 from __future__ import annotations
 
@@ -18,20 +18,6 @@ import numpy as np
 import openpyxl
 import pandas as pd
 
-RENAME = {
-    "Produit": "produit",
-    "Contrat": "contrat",
-    "Effet": "effet",
-    "Échéance": "echeance",
-    "Prime nette": "prime_nette",
-    "CP": "cp",
-    "Prime commerciale": "prime_com",
-    "TVA": "tva",
-    "DT": "dt",
-    "Timbre Grad": "timbre",
-    "FGA": "fga",
-    "Prime Total": "total",
-}
 AMOUNT_COLUMNS = ["prime_nette", "cp", "prime_com", "tva", "dt", "timbre", "fga", "total"]
 OUTPUT_COLUMNS = [
     "produit", "police", "contrat", "effet", "echeance", "duree_jours",
@@ -45,17 +31,31 @@ def _text(value) -> str:
 
 
 def _number(value):
-    """Convert a report cell to float; handles '1 234,56' strings too."""
+    """Convert a report cell to float.
+
+    Handles numbers already typed in Excel, and text such as '1 234,56', '1.234,56',
+    '1,234.56', '12345.6' or '(500)' (a negative amount in brackets).
+    """
     if value is None or (isinstance(value, str) and not value.strip()):
         return np.nan
     if isinstance(value, (int, float, np.integer, np.floating)):
         return float(value)
-    cleaned = str(value).strip().replace(" ", "").replace("\u00a0", "").replace(",", ".")
+    text = str(value).strip().replace(" ", "").replace("\u00a0", "")
+    negative = text.startswith("(") and text.endswith(")")
+    text = text.strip("()")
+    if "," in text and "." in text:
+        # the separator that comes last is the decimal one
+        if text.rfind(",") > text.rfind("."):
+            text = text.replace(".", "").replace(",", ".")
+        else:
+            text = text.replace(",", "")
+    else:
+        text = text.replace(",", ".")
     try:
-        return float(cleaned)
+        number = float(text)
     except ValueError:
         return np.nan
-
+    return -number if negative else number
 
 def read_report(raw_path: str | Path) -> tuple[pd.DataFrame, list[str]]:
     """Read the 22 product sections and keep only real policy rows.

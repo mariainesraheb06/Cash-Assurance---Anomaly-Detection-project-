@@ -1,13 +1,27 @@
 """Flag unusual policies: business rules + Isolation Forest.
-Usage: python detection.py CASH_clean_dataset.xlsx
+
+Usage (from the project root):
+    python src/detection.py                      # data/CASH_clean_dataset.xlsx -> data/flagged_policies.xlsx
+    python src/detection.py INPUT.xlsx [OUTPUT.xlsx]
 """
 import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
 
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_INPUT = ROOT / "data" / "CASH_clean_dataset.xlsx"
+DEFAULT_OUTPUT = ROOT / "data" / "flagged_policies.xlsx"
+
 BIG_PRODUCTS = ["Automobile", "Flotte Automobile", "CATNAT"]
 
+# Review budget for the model: inside each big product, the 3% of policies with the most
+# unusual combination of values are flagged. This is a RANKING cut-off, not a statistical
+# test: every big product always gets about 3% flagged, however regular its data is.
+
+MODEL_TOP_SHARE = 0.03
 def load(path):
     df = pd.read_excel(path, dtype={"contrat": str})
     days = df["duree_jours"].clip(lower=1)
@@ -41,11 +55,18 @@ def apply_rules(df):
     }
 
 def model_score(df):
-    """Isolation Forest per big product; 0-100 percentile (higher = more unusual)."""
-    score = pd.Series(np.nan, index=df.index)
+    """Isolation Forest per big product.
+
+    Returns the percentile (0-100, higher = more unusual, ranked inside the product)
+    and the raw anomaly score of the forest.
+    """
+    percentile = pd.Series(np.nan, index=df.index)
+    raw = pd.Series(np.nan, index=df.index)
     for product in BIG_PRODUCTS:
         normal = ~((df["avenant_ou_lie"] == 1) & (df["prime_nette"] <= 0))
         part = df[(df["produit"] == product) & normal]
+        if part.empty:
+            continue
         base = part["prime_com"].abs().replace(0, np.nan)
         X = pd.DataFrame({
             "premium": np.sign(part["prime_nette"]) * np.log1p(part["prime_nette"].abs()),
@@ -57,15 +78,19 @@ def model_score(df):
             "linked": part["avenant_ou_lie"],
         })
         model = IsolationForest(n_estimators=300, random_state=42).fit(X)
-        score[part.index] = pd.Series(-model.score_samples(X), index=part.index).rank(pct=True) * 100
-    return score
+        s = pd.Series(-model.score_samples(X), index=part.index)
+        raw[part.index] = s
+        percentile[part.index] = s.rank(pct=True) * 100
+    return percentile, raw
 
 def detect(df):
     rules = apply_rules(df)
     points = sum(p * m.astype(int) for p, m in rules.values())
     df["reasons"] = ["; ".join(n for n, (_, m) in rules.items() if m.iat[i]) for i in range(len(df))]
-    df["model_score"] = model_score(df).round(1)
-    unusual = df["model_score"] >= 97
+    percentile, raw = model_score(df)
+    df["model_score"] = percentile.round(1)
+    df["model_raw"] = raw.round(3)
+    unusual = df["model_score"] >= 100 * (1 - MODEL_TOP_SHARE)
     df.loc[unusual, "reasons"] = (df.loc[unusual, "reasons"] + "; Unusual combination (model)").str.lstrip("; ")
     df["risk_score"] = (points + 30 * unusual).clip(upper=100)
     med = df[df["prime_nette"] > 0].groupby("produit")[["prime_nette", "duree_jours"]].median()
@@ -79,10 +104,16 @@ def detect(df):
     return df, counts
 
 if __name__ == "__main__":
-    data, counts = detect(load(sys.argv[1]))
+    src = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_INPUT
+    out = Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_OUTPUT
+    if not src.exists():
+        sys.exit(f"Input file not found: {src}\nRun src/clean_data.py first.")
+    data, counts = detect(load(src))
     flagged = data[data["risk_score"] > 0].sort_values(["risk_score", "model_score"], ascending=False)
-    flagged.to_excel("flagged_policies.xlsx", index=False)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    flagged.to_excel(out, index=False)
     for name, n in counts.items():
         print(f"{n:5d}  {name}")
     print(len(flagged), "policies flagged out of", len(data))
+    print(f"Saved: {out}")
     print(flagged.head(20)[["produit", "police", "prime_nette", "duree_jours", "risk_score", "reasons"]].to_string())
