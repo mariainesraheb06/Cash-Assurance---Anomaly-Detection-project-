@@ -18,7 +18,6 @@ import numpy as np
 import openpyxl
 import pandas as pd
 
-# French report header -> snake_case column used by the detection code.
 RENAME = {
     "Produit": "produit",
     "Contrat": "contrat",
