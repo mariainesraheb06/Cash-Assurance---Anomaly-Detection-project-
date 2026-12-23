@@ -44,7 +44,8 @@ def model_score(df):
     """Isolation Forest per big product; 0-100 percentile (higher = more unusual)."""
     score = pd.Series(np.nan, index=df.index)
     for product in BIG_PRODUCTS:
-        part = df[df["produit"] == product]
+        normal = ~((df["avenant_ou_lie"] == 1) & (df["prime_nette"] <= 0))
+        part = df[(df["produit"] == product) & normal]
         base = part["prime_com"].abs().replace(0, np.nan)
         X = pd.DataFrame({
             "premium": np.sign(part["prime_nette"]) * np.log1p(part["prime_nette"].abs()),
@@ -67,6 +68,12 @@ def detect(df):
     unusual = df["model_score"] >= 97
     df.loc[unusual, "reasons"] = (df.loc[unusual, "reasons"] + "; Unusual combination (model)").str.lstrip("; ")
     df["risk_score"] = (points + 30 * unusual).clip(upper=100)
+    med = df[df["prime_nette"] > 0].groupby("produit")[["prime_nette", "duree_jours"]].median()
+    df["compare"] = [
+        f"premium {a:,.0f} (usual {b:,.0f}), {c} days (usual {d:,.0f})"
+        for a, b, c, d in zip(df["prime_nette"], df["produit"].map(med["prime_nette"]),
+                              df["duree_jours"], df["produit"].map(med["duree_jours"]))
+    ]
     counts = {n: int(m.sum()) for n, (_, m) in rules.items()}
     counts["Unusual combination (model)"] = int(unusual.sum())
     return df, counts
